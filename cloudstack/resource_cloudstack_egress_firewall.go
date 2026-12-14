@@ -389,6 +389,30 @@ func resourceCloudStackEgressFirewallRead(d *schema.ResourceData, meta interface
 				// Create an empty schema.Set to hold all ports
 				ports := &schema.Set{F: schema.HashString}
 
+				// A TCP/UDP rule with no ports is an all-ports rule: Create
+				// stores its uuid under "all" because the API expresses the
+				// range by omitting startport/endport.
+				if ps, ok := rule["ports"].(*schema.Set); !ok || ps.Len() == 0 {
+					id, ok := uuids["all"]
+					if !ok {
+						continue
+					}
+
+					r, ok := ruleMap[id.(string)]
+					if !ok {
+						delete(uuids, "all")
+						continue
+					}
+
+					delete(ruleMap, id.(string))
+
+					rule["protocol"] = r.Protocol
+					rule["cidr_list"] = cidrSetFromList(r.Cidrlist)
+					rule["dest_cidr_list"] = cidrSetFromList(r.Destcidrlist)
+					rules.Add(rule)
+					continue
+				}
+
 				// Loop through all ports and retrieve their info
 				for _, port := range rule["ports"].(*schema.Set).List() {
 					id, ok := uuids[port.(string)]

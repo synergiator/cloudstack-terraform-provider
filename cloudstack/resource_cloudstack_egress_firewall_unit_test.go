@@ -136,3 +136,57 @@ func TestEgressFirewallExplicitPortsCreateOneRulePerPort(t *testing.T) {
 		t.Fatalf("two explicit ports must create two rules, got %d call(s); commands issued: %v", got, *calls)
 	}
 }
+
+// Create followed by Read must leave the resource in state. Create alone is not
+// enough: Read dispatches on protocol, and a bare tcp/udp rule has no ports to
+// iterate, so a rule tracked only in `uuids["all"]` would be dropped here and
+// the id cleared — the same "Root object was present, but now absent" symptom.
+func TestEgressFirewallTcpWithoutPortsSurvivesRead(t *testing.T) {
+	created := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		cmd := r.Form.Get("command")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(cmd, "createEgressFirewallRule"):
+			created = true
+			w.Write([]byte(`{"createegressfirewallruleresponse":{"id":"rule-new","jobid":"j1"}}`))
+		case strings.HasPrefix(cmd, "queryAsyncJobResult"):
+			w.Write([]byte(`{"queryasyncjobresultresponse":{"jobid":"j1","jobstatus":1,"jobresult":{"success":true}}}`))
+		case strings.HasPrefix(cmd, "listEgressFirewallRules"):
+			if !created {
+				w.Write([]byte(`{"listegressfirewallrulesresponse":{"count":0,"firewallrule":[]}}`))
+				return
+			}
+			// The API returns the rule with no startport/endport: all ports.
+			w.Write([]byte(`{"listegressfirewallrulesresponse":{"count":1,"firewallrule":[{"id":"rule-new","protocol":"tcp","cidrlist":"10.0.0.0/8","traffictype":"Egress"}]}}`))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+
+	cs := cloudstack.NewClient(server.URL, "key", "secret", false)
+	d := schema.TestResourceDataRaw(t, resourceCloudStackEgressFirewall().Schema, map[string]interface{}{
+		"network_id": "net-1",
+		"rule": []interface{}{map[string]interface{}{
+			"protocol":  "tcp",
+			"cidr_list": []interface{}{"10.0.0.0/8"},
+		}},
+	})
+	d.SetId("rule-new")
+
+	if err := resourceCloudStackEgressFirewallCreate(d, cs); err != nil {
+		t.Fatalf("create returned an error: %s", err)
+	}
+	if err := resourceCloudStackEgressFirewallRead(d, cs); err != nil {
+		t.Fatalf("read returned an error: %s", err)
+	}
+
+	if d.Id() == "" {
+		t.Fatal("Read cleared the id after a successful create: the all-ports tcp rule was not matched in state")
+	}
+	if got := d.Get("rule").(*schema.Set).Len(); got != 1 {
+		t.Fatalf("expected the tcp rule to remain in state, got %d rule(s)", got)
+	}
+}
