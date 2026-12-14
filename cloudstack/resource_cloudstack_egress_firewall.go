@@ -266,6 +266,18 @@ func createEgressFirewallRule(d *schema.ResourceData, meta interface{}, rule map
 				uuids[port.(string)] = r.Id
 				rule["uuids"] = uuids
 			}
+		} else {
+			// No ports on a TCP/UDP rule means "all ports". The API expresses
+			// that by omitting startport/endport, so one call with neither set
+			// covers the whole range. Tracked under the "all" key so Read can
+			// match the returned rule.
+			r, err := cs.Firewall.CreateEgressFirewallRule(p)
+			if err != nil {
+				return err
+			}
+
+			uuids["all"] = r.Id
+			rule["uuids"] = uuids
 		}
 	}
 
